@@ -1,0 +1,103 @@
+# Seafile CE — single-file stack
+#
+# Consolidated from the official 3-file layout (seafile-server.yml + caddy.yml + seadoc.yml).
+#
+# What changed and why:
+#   - caddy-docker-proxy dropped. It binds 80/443 and needs docker.sock (friction on podman).
+#     Seafile joins the existing `caddy_proxy` network instead.
+#   - seadoc dropped. ENABLE_SEADOC=false disables it. Add a separate service if you want it.
+#   - DB volume -> local block storage (SEAFILE_MYSQL_VOLUME). InnoDB over NFS = corruption risk.
+#   - Data volume -> network share (SEAFILE_VOLUME). Verified writable from the container host.
+#
+# Secrets + deployment config live in a sibling .env file (gitignored — never commit it).
+# Compose interpolates ${VAR} from .env; ${VAR:?err} fails loudly if a required var is missing.
+#
+# BEFORE FIRST RUN:
+#   1. Create/edit .env next to this file (hostname, admin email, all secrets, volume paths).
+#   2. Pre-create the host directories (podman auto-creates, but explicit is safer):
+#        mkdir -p "$SEAFILE_MYSQL_VOLUME" "$SEAFILE_VOLUME"   # after sourcing .env
+#   3. Copy docker-compose.yml AND .env to the container host (same directory), then:
+#        docker-compose up -d
+
+services:
+  db:
+    image: mariadb:10.11
+    container_name: seafile-mysql
+    restart: unless-stopped
+    environment:
+      - MYSQL_ROOT_PASSWORD=${INIT_SEAFILE_MYSQL_ROOT_PASSWORD:?Variable is not set or empty}
+      - MYSQL_LOG_CONSOLE=true
+      - MARIADB_AUTO_UPGRADE=1
+    volumes:
+      - ${SEAFILE_MYSQL_VOLUME:?Variable is not set or empty}:/var/lib/mysql
+    networks:
+      - seafile-net
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck.sh", "--connect", "--mariadbupgrade", "--innodb_initialized"]
+      interval: 20s
+      start_period: 30s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: seafile-redis
+    restart: unless-stopped
+    command: ["/bin/sh", "-c", 'exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no']
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?Variable is not set or empty}
+    networks:
+      - seafile-net
+
+  seafile:
+    image: seafileltd/seafile-mc:13.0-latest
+    container_name: seafile
+    restart: unless-stopped
+    # no host ports — the existing Caddy reaches this container over caddy_proxy
+    volumes:
+      - ${SEAFILE_VOLUME:?Variable is not set or empty}:/shared
+    environment:
+      - SEAFILE_MYSQL_DB_HOST=db
+      - SEAFILE_MYSQL_DB_PORT=3306
+      - SEAFILE_MYSQL_DB_USER=seafile
+      - SEAFILE_MYSQL_DB_PASSWORD=${SEAFILE_MYSQL_DB_PASSWORD:?Variable is not set or empty}
+      - INIT_SEAFILE_MYSQL_ROOT_PASSWORD=${INIT_SEAFILE_MYSQL_ROOT_PASSWORD:?Variable is not set or empty}
+      - SEAFILE_MYSQL_DB_CCNET_DB_NAME=ccnet_db
+      - SEAFILE_MYSQL_DB_SEAFILE_DB_NAME=seafile_db
+      - SEAFILE_MYSQL_DB_SEAHUB_DB_NAME=seahub_db
+      - TIME_ZONE=${TIME_ZONE:-Etc/UTC}
+      - INIT_SEAFILE_ADMIN_EMAIL=${INIT_SEAFILE_ADMIN_EMAIL:?Variable is not set or empty}
+      - INIT_SEAFILE_ADMIN_PASSWORD=${INIT_SEAFILE_ADMIN_PASSWORD:?Variable is not set or empty}
+      - SEAFILE_SERVER_HOSTNAME=${SEAFILE_SERVER_HOSTNAME:?Variable is not set or empty}
+      - SEAFILE_SERVER_PROTOCOL=${SEAFILE_SERVER_PROTOCOL:-https}
+      - JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY:?Variable is not set or empty}
+      - NON_ROOT=false
+      - CACHE_PROVIDER=redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?Variable is not set or empty}
+      - ENABLE_SEADOC=false
+      - SEAFILE_LOG_TO_STDOUT=true
+      - ENABLE_GO_FILESERVER=true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:80 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      seafile-net:
+      caddy_proxy:
+        aliases:
+          - seafile.proxy
+
+networks:
+  seafile-net:
+    name: seafile-net
+  caddy_proxy:
+    external: true
