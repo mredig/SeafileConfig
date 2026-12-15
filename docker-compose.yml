@@ -53,7 +53,9 @@ services:
     image: seafileltd/seafile-mc:13.0-latest
     container_name: seafile
     restart: unless-stopped
-    # no host ports — the existing Caddy reaches this container over caddy_proxy
+    # publishes on all VM interfaces (0.0.0.0:80) — Caddy reverse-proxies to the VM IP
+    ports:
+      - "80:80"
     volumes:
       - ${SEAFILE_VOLUME:?Variable is not set or empty}:/shared
     environment:
@@ -91,13 +93,8 @@ services:
       redis:
         condition: service_started
     networks:
-      seafile-net:
-      caddy_proxy:
-        aliases:
-          - seafile.proxy
+      - seafile-net
 
 networks:
   seafile-net:
     name: seafile-net
-  caddy_proxy:
-    external: true
