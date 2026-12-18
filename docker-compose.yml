@@ -3,21 +3,19 @@
 # Consolidated from the official 3-file layout (seafile-server.yml + caddy.yml + seadoc.yml).
 #
 # What changed and why:
-#   - caddy-docker-proxy dropped. It binds 80/443 and needs docker.sock (friction on podman).
-#     Seafile joins the existing `caddy_proxy` network instead.
+#   - No reverse-proxy sidecar (the official layout ships a Caddy container). This stack
+#     publishes plain HTTP on port 80; put it behind a reverse proxy you run separately.
 #   - seadoc dropped. ENABLE_SEADOC=false disables it. Add a separate service if you want it.
-#   - DB volume -> local block storage (SEAFILE_MYSQL_VOLUME). InnoDB over NFS = corruption risk.
-#   - Data volume -> network share (SEAFILE_VOLUME). Verified writable from the container host.
+#   - DB volume -> local disk (SEAFILE_MYSQL_VOLUME). InnoDB on a network share risks corruption.
+#   - Data volume -> your storage backend (SEAFILE_VOLUME).
 #
 # Secrets + deployment config live in a sibling .env file (gitignored — never commit it).
 # Compose interpolates ${VAR} from .env; ${VAR:?err} fails loudly if a required var is missing.
 #
 # BEFORE FIRST RUN:
-#   1. Create/edit .env next to this file (hostname, admin email, all secrets, volume paths).
-#   2. Pre-create the host directories (podman auto-creates, but explicit is safer):
-#        mkdir -p "$SEAFILE_MYSQL_VOLUME" "$SEAFILE_VOLUME"   # after sourcing .env
-#   3. Copy docker-compose.yml AND .env to the container host (same directory), then:
-#        docker-compose up -d
+#   1. Copy env.template to .env (next to this file) and fill in all values.
+#   2. Pre-create the host directories named by SEAFILE_MYSQL_VOLUME and SEAFILE_VOLUME.
+#   3. docker-compose up -d
 
 services:
   db:
@@ -53,7 +51,7 @@ services:
     image: seafileltd/seafile-mc:13.0-latest
     container_name: seafile
     restart: unless-stopped
-    # publishes on all VM interfaces (0.0.0.0:80) — Caddy reverse-proxies to the VM IP
+    # plain HTTP on port 80 — terminate TLS at your reverse proxy
     ports:
       - "80:80"
     volumes:
